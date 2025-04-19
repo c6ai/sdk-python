@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
+import re
 import types
 import typing
 import urllib.parse
@@ -41,6 +43,8 @@ from temporalio.types import (
 O = TypeVar("O")
 I = TypeVar("I")
 S = TypeVar("S", bound=_ServiceImpl)
+
+logger = logging.getLogger(__name__)
 
 
 class StartWorkflowOperationResult(
@@ -144,19 +148,22 @@ async def start_workflow(
     print(f"🌈 starting workflow {workflow} {id} in task queue {task_queue}")
     completion_callbacks = (
         [
-            temporalio.common.CompletionCallback(
+            temporalio.common.NexusCompletionCallback(
                 url=options.callback_url, header=options.callback_header
             )
         ]
         if options.callback_url
         else []
     )
-    workflow_handle = await client.start_workflow(
+    # We need to pass options (completion_callbacks, links, on_conflict_options) which are
+    # deliberately not exposed in any overload, hence the type error.
+    workflow_handle = await client.start_workflow(  # type: ignore
         workflow,
         args=temporalio.common._arg_or_args(arg, args),
         id=id,
         task_queue=task_queue,
-        completion_callbacks=completion_callbacks,
+        nexus_completion_callbacks=completion_callbacks,
+        workflow_event_links=[_nexus_link_to_workflow_event(l) for l in options.links],
     )
     return StartWorkflowOperationResult.from_workflow_handle(workflow_handle)
 
@@ -287,6 +294,8 @@ def workflow_operation(
     return factory
 
 
+# TODO(dan): confirm that it is correct not to use event_id in the following functions.
+# Should the proto say explicitly that it's optional or how it behaves when it's missing?
 def _workflow_handle_to_nexus_link(
     handle: WorkflowHandle[Any, Any],
     namespace: str,
@@ -322,4 +331,43 @@ def _workflow_event_to_nexus_link(
     return nexusrpc.handler.Link(
         url=urllib.parse.urlunparse((scheme, "", path, "", query_params, "")),
         type=workflow_event.DESCRIPTOR.full_name,
+    )
+
+
+def _nexus_link_to_workflow_event(
+    link: nexusrpc.handler.Link,
+) -> Optional[temporalio.api.common.v1.Link.WorkflowEvent]:
+    path_regex = re.compile(
+        r"^/namespaces/(?P<namespace>[^/]+)/workflows/(?P<workflow_id>[^/]+)/(?P<run_id>[^/]+)/history$"
+    )
+    url = urllib.parse.urlparse(link.url)
+    if not (match := path_regex.match(url.path)):
+        logger.warning(
+            f"Invalid Nexus link: {link}. Expected path to match {path_regex.pattern}"
+        )
+        return None
+
+    try:
+        query_params = urllib.parse.parse_qs(url.query)
+        [reference_type] = query_params.get("referenceType", [])
+        if reference_type != "EventReference":
+            raise ValueError(
+                f"Expected Nexus link URL query parameter referenceType to be EventReference but got: {reference_type}"
+            )
+        [event_type_name] = query_params.get("eventType", [])
+        event_ref = temporalio.api.common.v1.Link.WorkflowEvent.EventReference(
+            event_type=temporalio.api.enums.v1.EventType.Value(event_type_name)
+        )
+    except ValueError as err:
+        logger.warning(
+            f"Failed to parse event type from Nexus link URL query parameters: {link} ({err})"
+        )
+        event_ref = None
+
+    groups = match.groupdict()
+    return temporalio.api.common.v1.Link.WorkflowEvent(
+        namespace=urllib.parse.unquote(groups["namespace"]),
+        workflow_id=urllib.parse.unquote(groups["workflow_id"]),
+        run_id=urllib.parse.unquote(groups["run_id"]),
+        event_ref=event_ref,
     )
