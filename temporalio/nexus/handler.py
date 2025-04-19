@@ -54,18 +54,29 @@ class StartWorkflowOperationResult(
     def from_workflow_handle(
         cls, workflow_handle: WorkflowHandle[Any, O]
     ) -> StartWorkflowOperationResult[O]:
+        if workflow_handle.first_execution_run_id is None:
+            raise ValueError(
+                f"Workflow handle {workflow_handle} has no first execution run ID. "
+                "Cannot create StartWorkflowOperationResult."
+            )
         return cls(
-            token=cls._encode_token(workflow_handle),
-            links=[_workflow_handle_to_nexus_link(workflow_handle)],
+            token=cls._encode_token(
+                workflow_handle.id, workflow_handle.first_execution_run_id
+            ),
+            links=[
+                _workflow_event_to_nexus_link(
+                    _workflow_handle_to_workflow_execution_started_event_link(
+                        workflow_handle
+                    )
+                )
+            ],
             # TODO(dan): headers
             headers={},
         )
 
     @staticmethod
-    def _encode_token(workflow_handle: WorkflowHandle[Any, O]) -> str:
-        return base64.b64encode(
-            json.dumps([workflow_handle.id, workflow_handle.run_id or ""]).encode()
-        ).decode()
+    def _encode_token(workflow_id: str, run_id: str) -> str:
+        return base64.b64encode(json.dumps([workflow_id, run_id]).encode()).decode()
 
     @staticmethod
     def _decode_token(token: str) -> tuple[str, str]:
@@ -292,18 +303,21 @@ def workflow_operation(
 
 # TODO(dan): confirm that it is correct not to use event_id in the following functions.
 # Should the proto say explicitly that it's optional or how it behaves when it's missing?
-def _workflow_handle_to_nexus_link(
+def _workflow_handle_to_workflow_execution_started_event_link(
     handle: WorkflowHandle[Any, Any],
-) -> nexusrpc.handler.Link:
-    return _workflow_event_to_nexus_link(
-        temporalio.api.common.v1.Link.WorkflowEvent(
-            namespace=handle._client.namespace,
-            workflow_id=handle.id,
-            run_id=handle.result_run_id or handle.first_execution_run_id or "",
-            event_ref=temporalio.api.common.v1.Link.WorkflowEvent.EventReference(
-                event_type=temporalio.api.enums.v1.EventType.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED
-            ),
+) -> temporalio.api.common.v1.Link.WorkflowEvent:
+    if handle.first_execution_run_id is None:
+        raise ValueError(
+            f"Workflow handle {handle} has no first execution run ID. "
+            "Cannot create WorkflowExecutionStarted event link."
         )
+    return temporalio.api.common.v1.Link.WorkflowEvent(
+        namespace=handle._client.namespace,
+        workflow_id=handle.id,
+        run_id=handle.first_execution_run_id,
+        event_ref=temporalio.api.common.v1.Link.WorkflowEvent.EventReference(
+            event_type=temporalio.api.enums.v1.EventType.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED
+        ),
     )
 
 

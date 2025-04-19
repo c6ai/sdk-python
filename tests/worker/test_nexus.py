@@ -284,7 +284,6 @@ async def test_async_response(
     ):
         await create_nexus_endpoint(task_queue, client)
         operation_workflow_id = str(uuid.uuid4())
-        operation_workflow_handle = client.get_workflow_handle(operation_workflow_id)
 
         # Start the caller workflow
         block_forever_waiting_for_cancellation = request_cancel
@@ -314,28 +313,31 @@ async def test_async_response(
         await caller_wf_handle.execute_update(
             MyCallerWorkflow.wait_nexus_operation_started
         )
-        assert (await operation_workflow_handle.describe()).status in [
+        handler_wf_handle = client.get_workflow_handle(operation_workflow_id)
+        handler_wf_info = await handler_wf_handle.describe()
+        assert handler_wf_info.status in [
             WorkflowExecutionStatus.RUNNING,
             WorkflowExecutionStatus.COMPLETED,
         ]
-        await check_caller_workflow_has_link_to_handler_workflow(
-            client, caller_wf_handle, operation_workflow_handle
+        await assert_caller_workflow_has_link_to_handler_workflow(
+            caller_wf_handle, handler_wf_handle, handler_wf_info.run_id
+        )
+        await assert_handler_workflow_has_link_to_caller_workflow(
+            caller_wf_handle, handler_wf_handle
         )
 
-        # The operation response was asynchronous and so request_cancel is honored. See
-        # explanation below.
         if request_cancel:
-            # The caller workflow now cancels the op_handle, and awaits it, resulting in a
-            # CancellationError in the caller workflow.
+            # The operation response was asynchronous and so request_cancel is honored. See
+            # explanation below.
             with pytest.raises(BaseException) as ei:
                 await caller_wf_handle.result()
             e = ei.value
             print(f"🌈 workflow failed: {e.__class__.__name__}({e})")
-            operation_wf_status = await operation_workflow_handle.describe()
-            assert operation_wf_status.status == WorkflowExecutionStatus.CANCELED
+            handler_wf_info = await handler_wf_handle.describe()
+            assert handler_wf_info.status == WorkflowExecutionStatus.CANCELED
         else:
-            operation_wf_status = await operation_workflow_handle.describe()
-            assert operation_wf_status.status == WorkflowExecutionStatus.COMPLETED
+            handler_wf_info = await handler_wf_handle.describe()
+            assert handler_wf_info.status == WorkflowExecutionStatus.COMPLETED
             result = await caller_wf_handle.result()
             assert result.value == "workflow result"
             assert result.start_options_received_by_handler
@@ -363,10 +365,10 @@ async def create_nexus_endpoint(task_queue: str, client: Client) -> None:
     )
 
 
-async def check_caller_workflow_has_link_to_handler_workflow(
-    client: Client,
+async def assert_caller_workflow_has_link_to_handler_workflow(
     caller_wf_handle: WorkflowHandle,
     handler_wf_handle: WorkflowHandle,
+    handler_wf_run_id: str,
 ):
     caller_history = await caller_wf_handle.fetch_history()
     op_started_event = next(
@@ -377,11 +379,39 @@ async def check_caller_workflow_has_link_to_handler_workflow(
             == temporalio.api.enums.v1.EventType.EVENT_TYPE_NEXUS_OPERATION_STARTED
         )
     )
-    expected_link = temporalio.nexus.handler._nexus_link_to_workflow_event(
-        temporalio.nexus.handler._workflow_handle_to_nexus_link(handler_wf_handle)
+    [link] = op_started_event.links
+    assert link.workflow_event.namespace == handler_wf_handle._client.namespace
+    assert link.workflow_event.workflow_id == handler_wf_handle.id
+    assert link.workflow_event.run_id
+    assert link.workflow_event.run_id == handler_wf_run_id
+    assert (
+        link.workflow_event.event_ref.event_type
+        == temporalio.api.enums.v1.EventType.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED
     )
-    assert expected_link
-    assert expected_link in [l.workflow_event for l in op_started_event.links]
+
+
+async def assert_handler_workflow_has_link_to_caller_workflow(
+    caller_wf_handle: WorkflowHandle,
+    handler_wf_handle: WorkflowHandle,
+):
+    handler_history = await handler_wf_handle.fetch_history()
+    wf_started_event = next(
+        e
+        for e in handler_history.events
+        if (
+            e.event_type
+            == temporalio.api.enums.v1.EventType.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED
+        )
+    )
+    [link] = wf_started_event.links
+    assert link.workflow_event.namespace == caller_wf_handle._client.namespace
+    assert link.workflow_event.workflow_id == caller_wf_handle.id
+    assert link.workflow_event.run_id
+    assert link.workflow_event.run_id == caller_wf_handle.first_execution_run_id
+    assert (
+        link.workflow_event.event_ref.event_type
+        == temporalio.api.enums.v1.EventType.EVENT_TYPE_NEXUS_OPERATION_SCHEDULED
+    )
 
 
 # TODO(dan): test exceptions in Nexus worker are raised
