@@ -532,7 +532,7 @@ class Client:
 
         for l in workflow_event_links:
             print(
-                f"🌈<< worker starting workflow with link: {[google.protobuf.json_format.MessageToJson(l)]}"
+                f"🌈@@ worker starting workflow with link: {google.protobuf.json_format.MessageToJson(l)}"
             )
 
         return await self._impl.start_workflow(
