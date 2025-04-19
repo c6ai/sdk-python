@@ -1,0 +1,325 @@
+from __future__ import annotations
+
+import base64
+import json
+import types
+import typing
+import urllib.parse
+from contextvars import ContextVar
+from dataclasses import dataclass
+from functools import wraps
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Generic,
+    Optional,
+    Sequence,
+    TypeVar,
+)
+
+import nexusrpc.handler
+from nexusrpc.handler import _ServiceImpl
+from typing_extensions import Concatenate, overload
+
+import temporalio.api.common.v1
+import temporalio.api.enums.v1
+import temporalio.common
+from temporalio.client import (
+    Client,
+    WorkflowHandle,
+)
+from temporalio.types import (
+    MethodAsyncNoParam,
+    MethodAsyncSingleParam,
+    MultiParamSpec,
+    ParamType,
+    ReturnType,
+    SelfType,
+)
+
+O = TypeVar("O")
+I = TypeVar("I")
+S = TypeVar("S", bound=_ServiceImpl)
+
+
+class StartWorkflowOperationResult(
+    nexusrpc.handler.StartOperationAsyncResult, Generic[O]
+):
+    @classmethod
+    def from_workflow_handle(
+        cls, workflow_handle: WorkflowHandle[Any, O]
+    ) -> StartWorkflowOperationResult[O]:
+        return cls(
+            token=cls._encode_token(workflow_handle),
+            links=[
+                _workflow_handle_to_nexus_link(
+                    workflow_handle, workflow_handle._client.namespace
+                )
+            ],
+            # TODO(dan): headers
+            headers={},
+        )
+
+    @staticmethod
+    def _encode_token(workflow_handle: WorkflowHandle[Any, O]) -> str:
+        return base64.b64encode(
+            json.dumps([workflow_handle.id, workflow_handle.run_id or ""]).encode()
+        ).decode()
+
+    @staticmethod
+    def _decode_token(token: str) -> tuple[str, str]:
+        try:
+            workflow_id, run_id = map(str, json.loads(base64.b64decode(token)))
+        except Exception as e:
+            raise ValueError(f"Invalid token: {token}") from e
+        return workflow_id, run_id
+
+    @staticmethod
+    def to_workflow_handle(token: str, client: Client) -> WorkflowHandle[Any, O]:
+        workflow_id, run_id = StartWorkflowOperationResult._decode_token(token)
+        return client.get_workflow_handle(workflow_id, run_id=run_id)
+
+
+# TODO(dan): overloads should use SelfType, ParamType, ReturnType?
+
+
+# No-param overload
+@overload
+async def start_workflow(
+    workflow: MethodAsyncNoParam[SelfType, ReturnType],
+    *,
+    id: str,
+    options: nexusrpc.handler.StartOperationOptions,
+    client: Optional[Client] = None,
+    task_queue: Optional[str] = None,
+) -> StartWorkflowOperationResult[ReturnType]: ...
+
+
+# Single-param overload
+@overload
+async def start_workflow(
+    workflow: MethodAsyncSingleParam[SelfType, ParamType, ReturnType],
+    arg: ParamType,
+    *,
+    id: str,
+    options: nexusrpc.handler.StartOperationOptions,
+    client: Optional[Client] = None,
+    task_queue: Optional[str] = None,
+) -> StartWorkflowOperationResult[ReturnType]: ...
+
+
+# Multiple-params overload
+@overload
+async def start_workflow(
+    workflow: Callable[Concatenate[SelfType, MultiParamSpec], Awaitable[ReturnType]],
+    *,
+    args: Sequence[Any],
+    id: str,
+    options: nexusrpc.handler.StartOperationOptions,
+    client: Optional[Client] = None,
+    task_queue: Optional[str] = None,
+) -> StartWorkflowOperationResult[ReturnType]: ...
+
+
+# TODO(dan): Overload for string-name workflow
+
+
+# TODO(dan): name of AsyncWorkflowOperationResult?
+async def start_workflow(
+    workflow: Callable[..., Awaitable[Any]],
+    arg: Any = temporalio.common._arg_unset,
+    *,
+    args: Sequence[Any] = [],
+    id: str,
+    options: nexusrpc.handler.StartOperationOptions,
+    client: Optional[Client] = None,
+    task_queue: Optional[str] = None,
+) -> StartWorkflowOperationResult[Any]:
+    if client is None:
+        client = get_client()
+    if task_queue is None:
+        # TODO(dan): are we handling empty string well elsewhere?
+        task_queue = get_task_queue()
+    print(f"🌈 starting workflow {workflow} {id} in task queue {task_queue}")
+    completion_callbacks = (
+        [
+            temporalio.common.CompletionCallback(
+                url=options.callback_url, header=options.callback_header
+            )
+        ]
+        if options.callback_url
+        else []
+    )
+    workflow_handle = await client.start_workflow(
+        workflow,
+        args=temporalio.common._arg_or_args(arg, args),
+        id=id,
+        task_queue=task_queue,
+        completion_callbacks=completion_callbacks,
+    )
+    return StartWorkflowOperationResult.from_workflow_handle(workflow_handle)
+
+
+# Not for merge: this is not required for Temporal Nexus, but implementing in
+# order to check that the design extends well to this.
+async def fetch_workflow_info(
+    operation_token: str,
+    options: nexusrpc.handler.FetchOperationInfoOptions,
+) -> nexusrpc.handler.OperationInfo:
+    # TODO(dan)
+    return nexusrpc.handler.OperationInfo(
+        token=operation_token,
+        status=nexusrpc.handler.OperationState.RUNNING,
+    )
+
+
+# Not for merge: this is not required for Temporal Nexus, but implementing in
+# order to check that the design extends well to this.
+async def fetch_workflow_result(
+    operation_token: str,
+    options: nexusrpc.handler.FetchOperationResultOptions,
+    client: Optional[Client] = None,
+) -> Any:
+    # TODO(dan): type safety
+    _client = client or get_client()
+    _client = get_client()
+    workflow_handle = StartWorkflowOperationResult.to_workflow_handle(
+        operation_token, _client
+    )
+    return await workflow_handle.result()
+
+
+async def cancel_workflow(
+    operation_token: str,
+    options: nexusrpc.handler.CancelOperationOptions,
+    client: Optional[Client] = None,
+) -> None:
+    _client = client or get_client()
+    workflow_handle = StartWorkflowOperationResult.to_workflow_handle(
+        operation_token, _client
+    )
+    await workflow_handle.cancel()
+
+
+_current_context: ContextVar[_Context] = ContextVar("nexus-handler")
+
+
+@dataclass
+class _Context:
+    client: Optional[Client]
+    task_queue: Optional[str]
+
+
+def get_client() -> Client:
+    context = _current_context.get(None)
+    if context is None:
+        raise RuntimeError("Not in Nexus handler context")
+    if context.client is None:
+        raise RuntimeError("Nexus handler client not set")
+    return context.client
+
+
+def get_task_queue() -> str:
+    context = _current_context.get(None)
+    if context is None:
+        raise RuntimeError("Not in Nexus handler context")
+    if context.task_queue is None:
+        raise RuntimeError("Nexus handler task queue not set")
+    return context.task_queue
+
+
+class WorkflowOperation(nexusrpc.handler.Operation[I, O]):
+    def __init__(
+        self,
+        service: _ServiceImpl,
+        start_method: Callable[
+            [_ServiceImpl, I, nexusrpc.handler.StartOperationOptions],
+            Awaitable[StartWorkflowOperationResult[O]],
+        ],
+    ):
+        self.service = service
+
+        # TODO: get rid of first parameter?
+        @wraps(start_method)
+        async def start(
+            self, input: I, options: nexusrpc.handler.StartOperationOptions
+        ) -> StartWorkflowOperationResult[O]:
+            return await start_method(service, input, options)
+
+        # TODO: get rid of first parameter?
+        async def fetch_result(
+            self, token: str, options: nexusrpc.handler.FetchOperationResultOptions
+        ) -> O:
+            return await fetch_workflow_result(token, options)
+
+        # TODO(dan): experimental
+        [out_type] = typing.get_args(typing.get_type_hints(start_method)["return"])
+        fetch_result.__annotations__["return"] = out_type
+
+        self.start = types.MethodType(start, self)
+        self.fetch_result = types.MethodType(fetch_result, self)
+
+    async def cancel(
+        self, token: str, options: nexusrpc.handler.CancelOperationOptions
+    ) -> None:
+        await cancel_workflow(token, options)
+
+    async def fetch_info(
+        self, token: str, options: nexusrpc.handler.FetchOperationInfoOptions
+    ) -> nexusrpc.handler.OperationInfo:
+        return await fetch_workflow_info(token, options)
+
+
+# TODO(dan): support overriding op name
+def workflow_operation(
+    start_method: Callable[
+        [S, I, nexusrpc.handler.StartOperationOptions],
+        Awaitable[StartWorkflowOperationResult[O]],
+    ],
+) -> Callable[[S], WorkflowOperation[I, O]]:
+    def factory(service: S) -> WorkflowOperation[I, O]:
+        return WorkflowOperation(service, start_method)
+
+    factory.__nexus_operation__ = nexusrpc.handler._NexusOperationDefinition(
+        name=start_method.__name__
+    )
+    return factory
+
+
+def _workflow_handle_to_nexus_link(
+    handle: WorkflowHandle[Any, Any],
+    namespace: str,
+) -> nexusrpc.handler.Link:
+    return _workflow_event_to_nexus_link(
+        temporalio.api.common.v1.Link.WorkflowEvent(
+            namespace=namespace,
+            workflow_id=handle.id,
+            run_id=handle.result_run_id or handle.first_execution_run_id or "",
+            event_ref=temporalio.api.common.v1.Link.WorkflowEvent.EventReference(
+                event_type=temporalio.api.enums.v1.EventType.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED
+            ),
+        )
+    )
+
+
+def _workflow_event_to_nexus_link(
+    workflow_event: temporalio.api.common.v1.Link.WorkflowEvent,
+) -> nexusrpc.handler.Link:
+    scheme = "temporal"
+    namespace = urllib.parse.quote(workflow_event.namespace)
+    workflow_id = urllib.parse.quote(workflow_event.workflow_id)
+    run_id = urllib.parse.quote(workflow_event.run_id)
+    path = f"/namespaces/{namespace}/workflows/{workflow_id}/{run_id}/history"
+    query_params = urllib.parse.urlencode(
+        {
+            "eventType": temporalio.api.enums.v1.EventType.Name(
+                workflow_event.event_ref.event_type
+            ),
+            "referenceType": "EventReference",
+        }
+    )
+    return nexusrpc.handler.Link(
+        url=urllib.parse.urlunparse((scheme, "", path, "", query_params, "")),
+        type=workflow_event.DESCRIPTOR.full_name,
+    )
