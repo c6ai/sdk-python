@@ -201,9 +201,6 @@ class MyCallerWorkflow:
             assert op_handle.operation_token is None
         else:
             assert op_handle.operation_token
-            # Allow the test to make assertions before signalling us to proceed.
-            await workflow.wait_condition(lambda: self._proceed)
-            print(f"🌈 {'after await proceed':<24}: {op_handle}")
 
         if request_cancel:
             # Even for SyncResponse, the op_handle future is not done at this point; that
@@ -220,10 +217,6 @@ class MyCallerWorkflow:
     @workflow.update
     async def wait_nexus_operation_started(self) -> None:
         await workflow.wait_condition(lambda: self._nexus_operation_started)
-
-    @workflow.signal
-    def proceed(self) -> None:
-        self._proceed = True
 
 
 # -----------------------------------------------------------------------------
@@ -321,8 +314,6 @@ async def test_async_response(
             WorkflowExecutionStatus.RUNNING,
             WorkflowExecutionStatus.COMPLETED,
         ]
-
-        await wf_handle.signal(MyCallerWorkflow.proceed)
 
         # The operation response was asynchronous and so request_cancel is honored. See
         # explanation below.
