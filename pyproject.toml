@@ -11,6 +11,7 @@ keywords = [
     "workflow",
 ]
 dependencies = [
+    "hyperlinked",
     "nexus-rpc",
     "protobuf>=3.20",
     "pyright==1.1.394",
@@ -208,3 +209,4 @@ package = false
 [tool.uv.sources]
 nexus-rpc = { path = "../nexus-sdk-python", editable = true }
 temporalio-xray = { path = "../xray/sdks/python", editable = true }
+hyperlinked = { path = "../../hyperlinked/python", editable = true }
