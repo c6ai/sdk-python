@@ -56,11 +56,7 @@ class StartWorkflowOperationResult(
     ) -> StartWorkflowOperationResult[O]:
         return cls(
             token=cls._encode_token(workflow_handle),
-            links=[
-                _workflow_handle_to_nexus_link(
-                    workflow_handle, workflow_handle._client.namespace
-                )
-            ],
+            links=[_workflow_handle_to_nexus_link(workflow_handle)],
             # TODO(dan): headers
             headers={},
         )
@@ -298,11 +294,10 @@ def workflow_operation(
 # Should the proto say explicitly that it's optional or how it behaves when it's missing?
 def _workflow_handle_to_nexus_link(
     handle: WorkflowHandle[Any, Any],
-    namespace: str,
 ) -> nexusrpc.handler.Link:
     return _workflow_event_to_nexus_link(
         temporalio.api.common.v1.Link.WorkflowEvent(
-            namespace=namespace,
+            namespace=handle._client.namespace,
             workflow_id=handle.id,
             run_id=handle.result_run_id or handle.first_execution_run_id or "",
             event_ref=temporalio.api.common.v1.Link.WorkflowEvent.EventReference(

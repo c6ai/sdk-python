@@ -190,6 +190,10 @@ class _NexusWorker:
             ],
             callback_header=dict(request.callback_header),
         )
+        for l in request.links:
+            print(
+                f"🌈<< worker received task with link: {google.protobuf.json_format.MessageToJson(l)}"
+            )
         temporalio.nexus.handler._current_context.set(
             temporalio.nexus.handler._Context(
                 client=self._client,
