@@ -357,14 +357,13 @@ class _WorkflowInstanceImpl(
             request_payload=MessageToJson(act),
         ) as span:
             print(
-                "\n\n\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>\nWFT\n\n\n"
+                f">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> WFT {self._info.workflow_id}\n"
             )
 
             completion = self._activate(act)
-            print(
-                "\n\n\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<\nWFT\n\n\n"
-            )
-            span.set_attribute("sdk.response.payload", MessageToJson(completion))
+            print("<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<")
+            if span:
+                span.set_attribute("sdk.response.payload", MessageToJson(completion))
         return completion
 
     def _activate(

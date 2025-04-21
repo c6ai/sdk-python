@@ -285,7 +285,7 @@ async def test_async_response(
         await create_nexus_endpoint(task_queue, client)
         operation_workflow_id = str(uuid.uuid4())
 
-        # Start the caller workflow
+        # Start the caller workflow.
         block_forever_waiting_for_cancellation = request_cancel
         caller_wf_handle = await client.start_workflow(
             MyCallerWorkflow.run,
@@ -307,13 +307,16 @@ async def test_async_response(
             task_queue=task_queue,
         )
 
-        # Wait for the Nexus operation to start and check that the operation-backing
-        # workflow now exists, and that the caller workflow NexusOperationStarted event
-        # has a link to the operation-backing workflow.
+        # Wait until the caller wf knows that the Nexus operation has started.
         await caller_wf_handle.execute_update(
             MyCallerWorkflow.wait_nexus_operation_started
         )
+        # check that the operation-backing workflow now exists, and that (a) the handler
+        # workflow accepted the link to the calling Nexus event, and that (b) the caller
+        # workflow NexusOperationStarted event received in return a link to the
+        # operation-backing workflow.
         handler_wf_handle = client.get_workflow_handle(operation_workflow_id)
+        # TODO(dan): race here? How do we know it hasn't been canceled already?
         handler_wf_info = await handler_wf_handle.describe()
         assert handler_wf_info.status in [
             WorkflowExecutionStatus.RUNNING,
