@@ -329,6 +329,7 @@ async def test_async_response(
         if request_cancel:
             # The operation response was asynchronous and so request_cancel is honored. See
             # explanation below.
+            # TODO: what error should be raised here?
             with pytest.raises(BaseException) as ei:
                 await caller_wf_handle.result()
             e = ei.value

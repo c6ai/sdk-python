@@ -262,6 +262,8 @@ class _NexusWorker:
         #         bool ack_cancel = 4;
         #     }
         # }
+        # TODO(dan): when do we use ack_cancel?
+        # TODO(dan): HandlerError
         completion = temporalio.bridge.proto.nexus.NexusTaskCompletion(
             task_token=task_token,
             # TODO(dan): python proto instantiation
